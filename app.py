@@ -1,194 +1,437 @@
 import os
-import time
-import httpx
+import sys
 import json
-from flask import Flask, request, jsonify
-from flask_cors import CORS
-from google.protobuf import json_format, message
-from google.protobuf.message import Message
-from Crypto.Cipher import AES
+import time
+import gzip
 import base64
-import FreeFire_pb2
+import asyncio
+import aiohttp
+import urllib3
+import requests
+from io import BytesIO
+from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 
-# === Settings ===
-MAIN_KEY = base64.b64decode('WWcmdGMlREV1aDYlWmNeOA==')
-MAIN_IV = base64.b64decode('Nm95WkRyMjJFM3ljaGpNJQ==')
-RELEASEVERSION = "OB56"
-USERAGENT = "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)"
-LOGIN_URL = "https://loginbp.ppmainecoonghj.com/"
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import pad
+from google.protobuf import json_format
+from google.protobuf import descriptor_pool as _descriptor_pool
+from google.protobuf import symbol_database as _symbol_database
+from google.protobuf.internal import builder as _builder
+from flask import Flask, request, jsonify
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
-# === Flask App Setup ===
+try:
+    import orjson
+    def _json_loads(s): return orjson.loads(s)
+except ImportError:
+    def _json_loads(s): return json.loads(s)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE_DIR)
+
+import MajoRLoGinrEs_pb2
+
+# ============================================================
+# INLINED FreeFire.proto DESCRIPTOR (LoginReq + LoginRes)
+# ============================================================
+_ff_sym_db = _symbol_database.Default()
+_FF_DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(
+    base64.b64decode("Cg5GcmVlRmlyZS5wcm90byJjCghMb2dpblJlcRIPCgdvcGVuX2lkGBYgASgJEhQKDG9wZW5faWRfdHlwZRgXIAEoCRITCgtsb2dpbl90b2tlbhgdIAEoCRIbChNvcmlnbl9wbGF0Zm9ybV90eXBlGGMgASgJIl0KEEJsYWNrbGlzdEluZm9SZXMSHgoKYmFuX3JlYXNvbhgBIAEoDjIKLkJhblJlYXNvbhIXCg9leHBpcmVfZHVyYXRpb24YAiABKA0SEAoIYmFuX3RpbWUYAyABKA0iZgoOTG9naW5RdWV1ZUluZm8SDQoFYWxsb3cYASABKAgSFgoOcXVldWVfcG9zaXRpb24YAiABKA0SFgoObmVlZF93YWl0X3NlY3MYAyABKA0SFQoNcXVldWVfaXNfZnVsbBgEIAEoCCKgAwoITG9naW5SZXMSEgoKYWNjb3VudF9pZBgBIAEoBBITCgtsb2NrX3JlZ2lvbhgCIAEoCRITCgtub3RpX3JlZ2lvbhgDIAEoCRIRCglpcF9yZWdpb24YBCABKAkSGQoRYWdvcmFfZW52aXJvbm1lbnQYBSABKAkSGQoRbmV3X2FjdGl2ZV9yZWdpb24YBiABKAkSGQoRcmVjb21tZW5kX3JlZ2lvbnMYByADKAkSDQoFdG9rZW4YCCABKAkSCwoDdHRsGAkgASgNEhIKCnNlcnZlcl91cmwYCiABKAkSFgoOZW11bGF0b3Jfc2NvcmUYCyABKA0SJAoJYmxhY2tsaXN0GAwgASgLMhEuQmxhY2tsaXN0SW5mb1JlcxIjCgpxdWV1ZV9pbmZvGA0gASgLMg8uTG9naW5RdWV1ZUluZm8SDgoGdHBfdXJsGA4gASgJEhUKDWFwcF9zZXJ2ZXJfaWQYDyABKA0SDwoHYW5vX3VybBgQIAEoCRIPCgdpcF9jaXR5GBEgASgJEhYKDmlwX3N1YmRpdmlzaW9uGBIgASgJKqgBCglCYW5SZWFzb24SFgoSQkFOX1JFQVNPTl9VTktOT1dOEAASGwoXQkFOX1JFQVNPTl9JTl9HQU1FX0FVVE8QARIVChFCQU5fUkVBU09OX1JFRlVORBACEhUKEUJBTl9SRUFTT05fT1RIRVJTEAMSFgoSQkFOX1JFQVNPTl9TS0lOTU9EEAQSIAobQkFOX1JFQVNPTl9JTl9HQU1FX0FVVE9fTkVXEPYHYgZwcm90bzM=")
+)
+_ff_globals = {}
+_builder.BuildMessageAndEnumDescriptors(_FF_DESCRIPTOR, _ff_globals)
+_builder.BuildTopDescriptorsAndMessages(_FF_DESCRIPTOR, "FreeFire_pb2", _ff_globals)
+FFLoginReq = _ff_globals["LoginReq"]
+FFLoginRes = _ff_globals["LoginRes"]
+
 app = Flask(__name__)
-CORS(app)
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# === Helper Functions ===
-def pad(text: bytes) -> bytes:
-    padding_length = AES.block_size - (len(text) % AES.block_size)
-    return text + bytes([padding_length] * padding_length)
+# ============================================================
+# CONFIG — MajorLogin & Guest OAuth (OB55 Primary, OB56 Fallback)
+# ============================================================
+MajorLoginHost      = "loginbp.ppmainecoonghj.com"
+MajorLoginPath      = "/MajorLogin"
+FreeFireVersion     = "OB55"
 
-def aes_cbc_encrypt(key: bytes, iv: bytes, plaintext: bytes) -> bytes:
-    aes = AES.new(key, AES.MODE_CBC, iv)
-    return aes.encrypt(pad(plaintext))
+GUEST_OAUTH_PRIMARY = "https://ffmconnect.live.gop.garenanow.com/oauth/guest/token/grant"
+CLIENT_ID           = 100067
+CLIENT_SECRET       = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
 
-def decode_protobuf(encoded_data: bytes, message_type: message.Message) -> message.Message:
-    instance = message_type()
-    instance.ParseFromString(encoded_data)
-    return instance
+AES_KEY             = base64.b64decode("WWcmdGMlREV1aDYlWmNeOA==")
+AES_IV              = base64.b64decode("Nm95WkRyMjJFM3ljaGpNJQ==")
 
-def json_to_proto(json_data: str, proto_message: Message) -> bytes:
-    json_format.ParseDict(json.loads(json_data), proto_message)
-    return proto_message.SerializeToString()
+OAUTH_TIMEOUT_TOTAL = 8
+TOKEN_TIMEOUT_TOTAL = 12
+TOKEN_MAX_ATTEMPTS  = 3
+TOKEN_RETRY_SLEEP   = 0.5
+TOKEN_EXPIRY_HOURS  = 5
 
-def get_access_token(account: str):
-    url = "https://ffmconnect.live.gop.garenanow.com/oauth/guest/token/grant"
-    payload = account + "&response_type=token&client_type=2&client_secret=2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3&client_id=100067"
-    headers = {
-        'User-Agent': USERAGENT,
-        'Connection': "Keep-Alive",
-        'Accept-Encoding': "gzip",
-        'Content-Type': "application/x-www-form-urlencoded"
-    }
-    with httpx.Client() as client:
-        resp = client.post(url, data=payload, headers=headers)
-        data = resp.json()
-        return data.get("access_token", "0"), data.get("open_id", "0")
+MAJOR_LOGIN_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ff_jwt_major")
+_major_login_session = requests.Session()
+_retry_cfg = Retry(total=1, backoff_factor=0.2, status_forcelist=[502, 503, 504])
+_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=_retry_cfg)
+_major_login_session.mount("https://", _adapter)
+_major_login_session.mount("http://", _adapter)
+_major_login_session.verify = False
 
-def find_protobuf_start(data: bytes) -> int:
-    if data.startswith(b'{') or data.startswith(b'['):
-        return -1
 
-    # Method 1: Dynamic region check (IND, BD, EUROPE, PK, SG, etc.)
-    for i in range(1, len(data) - 4):
-        if data[i] == 0x12:  # Field 2 (string) = Region
-            length = data[i+1]
-            # EUROPE is 6 chars, length <= 15 allows all regions
-            if 2 <= length <= 15:
-                reg = data[i+2:i+2+length]
-                if all(65 <= c <= 90 for c in reg): # Check A-Z
-                    for j in range(i - 1, max(i - 40, -1), -1):
-                        if data[j] == 0x08:  # Field 1 = Account ID
-                            return j
+# ============================================================
+# CRYPTO & DYNAMIC PROTOBUF PARSER
+# ============================================================
+def aes_cbc_encrypt_bytes(plaintext: bytes) -> bytes:
+    cipher = AES.new(AES_KEY, AES.MODE_CBC, AES_IV)
+    return cipher.encrypt(pad(plaintext, AES.block_size))
 
-    # Method 2: JWT token marker
-    jwt_marker = data.find(b'B\xe7\x05eyJ')
+
+def _try_parse_ff_login_res(data: bytes):
+    try:
+        msg = FFLoginRes()
+        msg.ParseFromString(data)
+        if msg.account_id and msg.account_id > 0:
+            return json_format.MessageToDict(msg, preserving_proto_field_name=True)
+    except Exception:
+        pass
+    return None
+
+
+def _try_parse_major_login_res(data: bytes):
+    try:
+        m = MajoRLoGinrEs_pb2.MajorLoginRes()
+        m.ParseFromString(data)
+        if m.account_id > 0 or m.token or m.blacklist.ban_reason > 0 or m.blacklist.expire_duration > 0:
+            return {
+                "account_id": m.account_id,
+                "lock_region": m.lock_region,
+                "noti_region": m.noti_region,
+                "token": m.token,
+                "server_url": m.server_url,
+                "blacklist": {
+                    "ban_reason": m.blacklist.ban_reason,
+                    "expire_duration": m.blacklist.expire_duration,
+                    "ban_time": m.blacklist.ban_time,
+                } if (m.blacklist.ban_reason > 0 or m.blacklist.expire_duration > 0) else {},
+            }
+    except Exception:
+        pass
+    return None
+
+
+def extract_login_res_dynamic(raw: bytes) -> dict:
+    for parser in (_try_parse_ff_login_res, _try_parse_major_login_res):
+        parsed = parser(raw)
+        if parsed:
+            return parsed
+
+    idx = 0
+    while True:
+        idx = raw.find(b"\x08", idx)
+        if idx == -1:
+            break
+        for parser in (_try_parse_ff_login_res, _try_parse_major_login_res):
+            parsed = parser(raw[idx:])
+            if parsed:
+                return parsed
+        idx += 1
+
+    jwt_marker = raw.find(b"eyJhbGciOiJIUzI1NiIs")
     if jwt_marker != -1:
-        for i in range(jwt_marker - 1, max(jwt_marker - 200, -1), -1):
-            if data[i] == 0x08:
-                return i
+        for i in range(jwt_marker - 1, max(jwt_marker - 300, -1), -1):
+            if raw[i] == 0x42:
+                for parser in (_try_parse_ff_login_res, _try_parse_major_login_res):
+                    parsed = parser(raw[i:])
+                    if parsed:
+                        return parsed
+                break
+        end_idx = jwt_marker
+        while end_idx < len(raw) and (33 <= raw[end_idx] <= 126):
+            end_idx += 1
+        candidate_jwt = raw[jwt_marker:end_idx].decode("ascii", errors="ignore")
+        if candidate_jwt.count(".") == 2:
+            return {"token": candidate_jwt, "account_id": 0}
 
-    # Method 3: Fallback
-    return data.find(b'\x08')
+    return {}
 
-def generate_jwt_token(uid: str, password: str):
-    account = f"uid={uid}&password={password}"
 
-    # Step 1: Access Token + Open ID
-    token_val, open_id = get_access_token(account)
+def decode_jwt(token: str) -> dict:
+    try:
+        if not token or not isinstance(token, str):
+            return {}
+        parts = token.split(".")
+        if len(parts) != 3:
+            return {}
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        raw = base64.urlsafe_b64decode(payload_b64)
+        return _json_loads(raw.decode("utf-8"))
+    except Exception:
+        return {}
 
-    if token_val == "0" or open_id == "0":
-        raise Exception("Invalid UID or Password — access token not received")
 
-    # Step 2: MajorLogin
-    body = json.dumps({
-        "open_id": open_id,
-        "open_id_type": "4",
-        "login_token": token_val,
-        "orign_platform_type": "4"
+def build_clean_login_req_payload(access_token: str, open_id: str) -> bytes:
+    req_msg = FFLoginReq()
+    req_msg.open_id = str(open_id)
+    req_msg.open_id_type = "4"
+    req_msg.login_token = str(access_token)
+    req_msg.orign_platform_type = "4"
+    return aes_cbc_encrypt_bytes(req_msg.SerializeToString())
+
+
+# ============================================================
+# OAUTH + MAJOR LOGIN (JWT GENERATOR ONLY)
+# ============================================================
+async def _async_oauth(session, uid: str, password: str):
+    form_payload = {
+        "uid": str(uid),
+        "password": str(password),
+        "response_type": "token",
+        "client_type": "2",
+        "client_secret": CLIENT_SECRET,
+        "client_id": str(CLIENT_ID),
+    }
+    form_headers = {
+        "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+        "Connection": "Keep-Alive",
+        "Accept-Encoding": "gzip",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    try:
+        async with session.post(
+            GUEST_OAUTH_PRIMARY,
+            data=form_payload,
+            headers=form_headers,
+            timeout=aiohttp.ClientTimeout(total=OAUTH_TIMEOUT_TOTAL, connect=3),
+        ) as r:
+            text_body = await r.text()
+            if r.status == 200:
+                j = _json_loads(text_body)
+                if j.get("access_token") and j.get("open_id"):
+                    return j.get("access_token"), j.get("open_id"), "ok", False
+                code = j.get("code")
+                if code == 0 and isinstance(j.get("data"), dict):
+                    d = j["data"]
+                    if d.get("access_token") and d.get("open_id"):
+                        return d.get("access_token"), d.get("open_id"), "ok", False
+                err_msg = j.get("msg") or j.get("error") or f"code_{code}"
+                is_perm_bad = (
+                    str(code) in {"1002", "1004", "1005", "1006", "2001", "2003"}
+                    or "auth_error" in str(err_msg).lower()
+                    or "ban" in str(err_msg).lower()
+                )
+                return None, None, f"oauth_code_{code}:{err_msg}", is_perm_bad
+            else:
+                is_perm_bad = r.status == 400 and ("1002" in text_body or "auth_error" in text_body)
+                return None, None, f"oauth_http_{r.status}", is_perm_bad
+    except asyncio.TimeoutError:
+        return None, None, "oauth_timeout", False
+    except Exception as e:
+        return None, None, f"oauth_err:{e}", False
+
+
+def _sync_major_login(access_token: str, open_id: str):
+    encrypted_body = build_clean_login_req_payload(access_token, open_id)
+    last_err = "unknown"
+
+    for rel_ver, play_ver in [("OB55", "1.132.1"), ("OB56", "1.132.4")]:
+        try:
+            headers = {
+                "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+                "Accept": "*/*",
+                "Accept-Encoding": "deflate, gzip",
+                "X-Ga-Sv": "1789534056",
+                "Authorization": "Bearer",
+                "X-Ga": "v1 1",
+                "Releaseversion": rel_ver,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "X-Unity-Version": "2018.4.12f1",
+                "PlAy_VeR": play_ver,
+                "Ob_VeR": rel_ver,
+            }
+            r = _major_login_session.post(
+                f"https://{MajorLoginHost}{MajorLoginPath}",
+                data=encrypted_body,
+                headers=headers,
+                timeout=TOKEN_TIMEOUT_TOTAL,
+            )
+            raw = r.content
+            if r.headers.get("Content-Encoding") == "gzip" and raw[:2] == b"\x1f\x8b":
+                with gzip.GzipFile(fileobj=BytesIO(raw)) as f:
+                    raw = f.read()
+
+            if r.status_code in (200, 201) and raw:
+                return raw, rel_ver, None
+
+            last_err = f"major_http_{r.status_code}_{rel_ver}"
+        except Exception as e:
+            last_err = f"major_err_{rel_ver}:{e}"
+
+    return None, None, last_err
+
+
+async def generate_single_jwt(uid: str, password: str) -> dict:
+    loop = asyncio.get_running_loop()
+    last_reason = "unknown"
+    last_raw_hex = ""
+
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        for attempt in range(TOKEN_MAX_ATTEMPTS):
+            at, oid, oauth_status, is_perm_bad = await _async_oauth(session, uid, password)
+            if not at or not oid:
+                last_reason = oauth_status
+                if is_perm_bad:
+                    return {
+                        "status": "banned",
+                        "uid": str(uid),
+                        "error": f"Invalid/Blocked Guest Account ({oauth_status})",
+                    }
+                if attempt < TOKEN_MAX_ATTEMPTS - 1:
+                    await asyncio.sleep(TOKEN_RETRY_SLEEP * (attempt + 1))
+                continue
+
+            raw, used_ver, err = await loop.run_in_executor(
+                MAJOR_LOGIN_EXECUTOR, _sync_major_login, at, oid
+            )
+            if not raw:
+                last_reason = err or "empty_major_response"
+                if attempt < TOKEN_MAX_ATTEMPTS - 1:
+                    await asyncio.sleep(TOKEN_RETRY_SLEEP * (attempt + 1))
+                continue
+
+            last_raw_hex = raw[:120].hex()
+            msg = extract_login_res_dynamic(raw)
+            if not msg:
+                last_reason = f"parse_failed_{used_ver} (len={len(raw)})"
+                if attempt < TOKEN_MAX_ATTEMPTS - 1:
+                    await asyncio.sleep(TOKEN_RETRY_SLEEP * (attempt + 1))
+                continue
+
+            bl = msg.get("blacklist") or {}
+            ban_reason = bl.get("ban_reason")
+            expire_dur = bl.get("expire_duration", 0)
+            if ban_reason and str(ban_reason) not in {"0", "BAN_REASON_UNKNOWN"}:
+                return {
+                    "status": "banned",
+                    "uid": str(uid),
+                    "ban_reason": ban_reason,
+                    "expire_duration": expire_dur,
+                    "error": f"MajorLogin Blacklist (reason={ban_reason}, duration={expire_dur}s)",
+                }
+
+            token = msg.get("token", "")
+            if not token:
+                last_reason = f"no_jwt_token_in_res_{used_ver}"
+                if attempt < TOKEN_MAX_ATTEMPTS - 1:
+                    await asyncio.sleep(TOKEN_RETRY_SLEEP * (attempt + 1))
+                continue
+
+            payload = decode_jwt(token)
+            exp = payload.get("exp", int(time.time()) + (TOKEN_EXPIRY_HOURS * 3600))
+            expires_at = datetime.fromtimestamp(exp, tz=timezone.utc).isoformat()
+            lock_region = (
+                msg.get("lock_region")
+                or msg.get("lockRegion")
+                or msg.get("noti_region")
+                or msg.get("notiRegion")
+                or payload.get("lock_region")
+                or ""
+            )
+
+            return {
+                "status": "success",
+                "uid": str(uid),
+                "account_id": msg.get("account_id") or payload.get("account_id") or str(uid),
+                "token": token,
+                "access_token": at,
+                "open_id": oid,
+                "version": used_ver,
+                "lock_region": str(lock_region).upper(),
+                "server_url": msg.get("server_url") or msg.get("serverUrl") or "",
+                "expires_at": expires_at,
+            }
+
+    res = {
+        "status": "error",
+        "uid": str(uid),
+        "error": last_reason,
+    }
+    if last_raw_hex:
+        res["raw_hex_preview"] = last_raw_hex
+    return res
+
+
+# ============================================================
+# FLASK ROUTES
+# ============================================================
+@app.route("/", methods=["GET"])
+def index():
+    return jsonify({
+        "service": "FF JWT Token Generator API",
+        "version": FreeFireVersion,
+        "status": "online",
+        "endpoints": {
+            "single_jwt": "/token?uid=<UID>&password=<PASSWORD>",
+            "alias_jwt": "/jwt?uid=<UID>&password=<PASSWORD>",
+            "batch_jwt": "POST /batch-token  JSON: {"accounts": [{"uid": "...", "password": "..."}]}",
+        },
     })
 
-    proto_bytes = json_to_proto(body, FreeFire_pb2.LoginReq())
-    payload = aes_cbc_encrypt(MAIN_KEY, MAIN_IV, proto_bytes)
 
-    url = f"{LOGIN_URL}MajorLogin"
-    headers = {
-        'User-Agent': USERAGENT,
-        'Accept': "*/*",
-        'Accept-Encoding': "deflate, gzip",
-        'X-Ga-Sv': "1789534056",
-        'Authorization': "Bearer",
-        'X-Ga': "v1 1",
-        'Releaseversion': RELEASEVERSION,
-        'Content-Type': "application/x-www-form-urlencoded",
-        'X-Unity-Version': "2018.4.12f1",
-        'PlAy_VeR': "1.132.1",
-        'Ob_VeR': RELEASEVERSION
-    }
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok", "version": FreeFireVersion})
 
-    with httpx.Client() as client:
-        resp = client.post(url, data=payload, headers=headers)
-        
-        if resp.content.startswith(b'{'):
-            raise Exception(f"Garena Error (JSON): {resp.text}")
 
-        start_idx = find_protobuf_start(resp.content)
-
-        if start_idx == -1:
-            raise Exception(f"Protobuf start not found. Raw Hex: {resp.content[:50].hex()}")
-
-        proto_data = resp.content[start_idx:]
-        
-        try:
-            msg = json.loads(json_format.MessageToJson(
-                decode_protobuf(proto_data, FreeFire_pb2.LoginRes)
-            ))
-        except Exception as parse_err:
-            raise Exception(f"Failed to parse LoginRes. Hex: {proto_data[:50].hex()}. Err: {str(parse_err)}")
-
-        response_data = {
-            "account_Id": msg.get("accountId", ""),
-            "agoraEnvironment": msg.get("agoraEnvironment", "live"),
-            "ipRegion": msg.get("ipRegion", ""),
-            "lockRegion": msg.get("lockRegion", ""),
-            "region": msg.get("notiRegion", ""),
-            "serverUrl": msg.get("serverUrl", ""),
-            "token": f"{msg.get('token', '')}",
-            "access_token": token_val,
-            "open_id": open_id
-        }
-
-        return response_data
-
-# === Flask Routes ===
-@app.route('/token', methods=['GET'])
-def get_jwt_token():
-    uid = request.args.get('uid')
-    password = request.args.get('password')
+@app.route("/token", methods=["GET", "POST"])
+@app.route("/jwt", methods=["GET", "POST"])
+def get_jwt():
+    data = request.get_json(silent=True) or {}
+    uid = (request.args.get("uid") or data.get("uid") or "").strip()
+    password = (request.args.get("password") or data.get("password") or "").strip()
 
     if not uid or not password:
-        return jsonify({"error": "Both uid and password parameters are required"}), 400
-
-    try:
-        token_data = generate_jwt_token(uid, password)
-        return jsonify(token_data), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route('/oauth', methods=['GET'])
-def get_oauth_only():
-    uid = request.args.get('uid')
-    password = request.args.get('password')
-
-    if not uid or not password:
-        return jsonify({"error": "Both uid and password parameters are required"}), 400
-
-    try:
-        account = f"uid={uid}&password={password}"
-        access_token, open_id = get_access_token(account)
-        
-        if access_token == "0" or open_id == "0":
-            return jsonify({"error": "Invalid UID or Password — access token not received"}), 401
-            
         return jsonify({
-            "status": "success",
-            "uid": uid,
-            "access_token": access_token,
-            "open_id": open_id
-        }), 200
-    except Exception as e:
-        return jsonify({"error": f"Failed: {str(e)}"}), 500
+            "status": "error",
+            "error": "Missing required parameters: uid and password",
+        }), 400
+
+    result = asyncio.run(generate_single_jwt(uid, password))
+    code = 200 if result.get("status") == "success" else (403 if result.get("status") == "banned" else 502)
+    return jsonify(result), code
 
 
-if __name__ == '__main__':
+@app.route("/batch-token", methods=["POST"])
+def batch_jwt():
+    body = request.get_json(silent=True) or {}
+    accounts = body.get("accounts") or []
+    if not isinstance(accounts, list) or not accounts:
+        return jsonify({
+            "status": "error",
+            "error": "Provide JSON body: {"accounts": [{"uid": "...", "password": "..."}]}",
+        }), 400
+
+    async def _run_all():
+        sem = asyncio.Semaphore(3)
+        async def _one(acc):
+            u = str(acc.get("uid", "")).strip()
+            p = str(acc.get("password", "")).strip()
+            if not u or not p:
+                return {"status": "error", "uid": u, "error": "missing_uid_or_password"}
+            async with sem:
+                return await generate_single_jwt(u, p)
+        return await asyncio.gather(*[_one(a) for a in accounts])
+
+    results = asyncio.run(_run_all())
+    ok_count = sum(1 for r in results if r.get("status") == "success")
+    return jsonify({
+        "status": "completed",
+        "total": len(results),
+        "success_count": ok_count,
+        "results": results,
+    })
+
+
+if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host='0.0.0.0', port=port, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=port, debug=False)
