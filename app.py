@@ -51,30 +51,29 @@ app = Flask(__name__)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ============================================================
-# CONFIG — Captured from ProxyPin (OB56 / 1.132.4 / 1.135.1)
+# CONFIG — OB56 (Captured from ProxyPin)
 # ============================================================
-MajorLoginHost      = "loginbp.ppmainecoonghj.com"
-MajorLoginPath      = "/MajorLogin"
-FreeFireVersion     = "OB56"
-ONLY_OB56           = True
+MajorLoginHost       = "loginbp.ppmainecoonghj.com"
+MajorLoginPath       = "/MajorLogin"
+FreeFireVersion      = "OB56"
 
-GUEST_OAUTH_PRIMARY = "https://ffmconnect.ppmainecoonghj.com/api/v2/oauth/guest/token:grant"
+GUEST_OAUTH_PRIMARY  = "https://ffmconnect.ppmainecoonghj.com/api/v2/oauth/guest/token:grant"
 GUEST_OAUTH_FALLBACK = "https://ffmconnect.live.gop.garenanow.com/oauth/guest/token/grant"
-CLIENT_ID           = 100067
-CLIENT_SECRET       = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
+CLIENT_ID            = 100067
+CLIENT_SECRET        = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
 
-DEFAULT_X_GA_SV     = "1797543866"
-DEFAULT_UA_MAJOR    = "Free%20Fire/2019121487 CFNetwork/3860.300.31 Darwin/25.2.0"
-DEFAULT_UA_OAUTH    = "GarenaMSDK/4.0.34 (iPhone12,1;ios - 26.2.1;en-BD;BD;app v1.135.1 2019121487)"
+DEFAULT_X_GA_SV      = "1797543866"
+DEFAULT_UA_MAJOR     = "Free%20Fire/2019121487 CFNetwork/3860.300.31 Darwin/25.2.0"
+DEFAULT_UA_OAUTH     = "GarenaMSDK/4.0.34 (iPhone12,1;ios - 26.2.1;en-BD;BD;app v1.135.1 2019121487)"
 
-AES_KEY             = base64.b64decode("WWcmdGMlREV1aDYlWmNeOA==")
-AES_IV              = base64.b64decode("Nm95WkRyMjJFM3ljaGpNJQ==")
+AES_KEY              = base64.b64decode("WWcmdGMlREV1aDYlWmNeOA==")
+AES_IV               = base64.b64decode("Nm95WkRyMjJFM3ljaGpNJQ==")
 
-OAUTH_TIMEOUT_TOTAL = 8
-TOKEN_TIMEOUT_TOTAL = 12
-TOKEN_MAX_ATTEMPTS  = 3
-TOKEN_RETRY_SLEEP   = 0.5
-TOKEN_EXPIRY_HOURS  = 5
+OAUTH_TIMEOUT_TOTAL  = 8
+TOKEN_TIMEOUT_TOTAL  = 12
+TOKEN_MAX_ATTEMPTS   = 3
+TOKEN_RETRY_SLEEP    = 0.5
+TOKEN_EXPIRY_HOURS   = 5
 
 MAJOR_LOGIN_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ff_jwt_major")
 _major_login_session = requests.Session()
@@ -176,17 +175,35 @@ def decode_jwt(token: str) -> dict:
         return {}
 
 
-def build_clean_login_req_payload(access_token: str, open_id: str) -> bytes:
-    req_msg = FFLoginReq()
-    req_msg.open_id = str(open_id)
-    req_msg.open_id_type = "4"
-    req_msg.login_token = str(access_token)
-    req_msg.orign_platform_type = "4"
-    return aes_cbc_encrypt_bytes(req_msg.SerializeToString())
+def _build_login_req_variants(access_token: str, open_id: str):
+    variants = []
+
+    m1 = FFLoginReq()
+    m1.open_id = str(open_id)
+    m1.open_id_type = "4"
+    m1.login_token = str(access_token)
+    m1.orign_platform_type = "4"
+    variants.append(("v1_plat4", aes_cbc_encrypt_bytes(m1.SerializeToString())))
+
+    m2 = FFLoginReq()
+    m2.open_id = str(open_id)
+    m2.open_id_type = "1"
+    m2.login_token = str(access_token)
+    m2.orign_platform_type = "4"
+    variants.append(("v2_idtype1", aes_cbc_encrypt_bytes(m2.SerializeToString())))
+
+    m3 = FFLoginReq()
+    m3.open_id = str(open_id)
+    m3.open_id_type = "4"
+    m3.login_token = str(access_token)
+    m3.orign_platform_type = "1"
+    variants.append(("v3_plat1", aes_cbc_encrypt_bytes(m3.SerializeToString())))
+
+    return variants
 
 
 # ============================================================
-# OAUTH + MAJOR LOGIN (JWT GENERATOR ONLY)
+# OAUTH + MAJOR LOGIN (OB56)
 # ============================================================
 def _extract_oauth_pair(text_body: str):
     j = _json_loads(text_body)
@@ -291,29 +308,26 @@ async def _async_oauth(session, uid: str, password: str):
 
 
 def _sync_major_login(access_token: str, open_id: str):
-    encrypted_body = build_clean_login_req_payload(access_token, open_id)
+    payload_variants = _build_login_req_variants(access_token, open_id)
     last_err = "unknown"
 
-    versions_to_try = [
-        ("OB56", "1.132.4", DEFAULT_X_GA_SV, DEFAULT_UA_MAJOR),
-    ]
+    rel_ver = FreeFireVersion
+    headers = {
+        "User-Agent": DEFAULT_UA_MAJOR,
+        "Accept": "*/*",
+        "Accept-Language": "en-GB,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate, br",
+        "X-Ga-Sv": DEFAULT_X_GA_SV,
+        "Authorization": "Bearer",
+        "X-Ga": "v1 1",
+        "Priority": "u=3, i",
+        "Releaseversion": rel_ver,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Unity-Version": "2018.4.12f1",
+    }
 
-    for rel_ver, play_ver, ga_sv, ua_str in versions_to_try:
+    for v_name, encrypted_body in payload_variants:
         try:
-            headers = {
-                "User-Agent": ua_str,
-                "Accept": "*/*",
-                "Accept-Language": "en-GB,en;q=0.9",
-                "Accept-Encoding": "gzip, deflate",
-                "X-Ga-Sv": ga_sv,
-                "Authorization": "Bearer",
-                "X-Ga": "v1 1",
-                "Releaseversion": rel_ver,
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-Unity-Version": "2018.4.12f1",
-                "PlAy_VeR": play_ver,
-                "Ob_VeR": rel_ver,
-            }
             r = _major_login_session.post(
                 f"https://{MajorLoginHost}{MajorLoginPath}",
                 data=encrypted_body,
@@ -326,11 +340,14 @@ def _sync_major_login(access_token: str, open_id: str):
                     raw = f.read()
 
             if r.status_code in (200, 201) and raw:
-                return raw, rel_ver, None
+                return raw, f"{rel_ver}_{v_name}", None
 
-            last_err = f"major_http_{r.status_code}_{rel_ver}"
+            err_body = raw[:80].decode("utf-8", errors="ignore").strip() if raw else ""
+            last_err = f"major_http_{r.status_code}_{rel_ver}_{v_name}" + (f":{err_body}" if err_body else "")
+            if r.status_code != 500:
+                break
         except Exception as e:
-            last_err = f"major_err_{rel_ver}:{e}"
+            last_err = f"major_err_{rel_ver}_{v_name}:{e}"
 
     return None, None, last_err
 
