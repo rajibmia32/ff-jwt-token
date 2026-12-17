@@ -56,6 +56,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 MajorLoginHost      = "loginbp.ppmainecoonghj.com"
 MajorLoginPath      = "/MajorLogin"
 FreeFireVersion     = "OB56"
+ONLY_OB56           = True
 
 GUEST_OAUTH_PRIMARY = "https://ffmconnect.ppmainecoonghj.com/api/v2/oauth/guest/token:grant"
 GUEST_OAUTH_FALLBACK = "https://ffmconnect.live.gop.garenanow.com/oauth/guest/token/grant"
@@ -295,7 +296,6 @@ def _sync_major_login(access_token: str, open_id: str):
 
     versions_to_try = [
         ("OB56", "1.132.4", DEFAULT_X_GA_SV, DEFAULT_UA_MAJOR),
-        ("OB55", "1.132.1", "1789534056", "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)"),
     ]
 
     for rel_ver, play_ver, ga_sv, ua_str in versions_to_try:
