@@ -1,7 +1,6 @@
-# api/index.py — FF OB56 JWT Generator + Mobile-friendly Decrypt UI
+# api/index.py — Free Fire OB56 JWT Generator + Decrypt UI (complete)
 import asyncio
 import json
-import os
 import random
 import re
 import time
@@ -16,13 +15,13 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 
 HEX_KEY = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
-APP_ID  = "100067"
+APP_ID = "100067"
 
-RELEASE_VERSION     = "OB56"
-APP_VERSION         = "1.135.1"
+RELEASE_VERSION = "OB56"
+APP_VERSION = "1.135.4"
 CLIENT_VERSION_CODE = "2019121487"
 
-GRANT_UA = "GarenaMSDK/4.0.34 (iPhone12,1;ios - 26.2.1;en-BD;BD;app v1.135.1 2019121487)"
+GRANT_UA = "GarenaMSDK/4.0.34 (iPhone12,1;ios - 26.2.1;en-BD;BD;app v1.135.4 2019121487)"
 MAJOR_UA = "Free%20Fire/2019121487 CFNetwork/3860.300.31 Darwin/25.2.0"
 UNITY_VER = "2018.4.11f1"
 
@@ -41,7 +40,7 @@ AES_KEY = bytes([89,103,38,116,99,37,68,69,117,104,54,37,90,99,94,56])
 AES_IV  = bytes([54,111,121,90,68,114,50,50,69,51,121,99,104,106,77,37])
 
 
-def encode_varint(n: int) -> bytes:
+def encode_varint(n):
     if n < 0:
         n &= (1 << 64) - 1
     out = bytearray()
@@ -56,31 +55,31 @@ def encode_varint(n: int) -> bytes:
     return bytes(out)
 
 
-def make_field(field_num: int, value) -> bytes:
-    if isinstance(value, bool):
-        return encode_varint((field_num << 3) | 0) + encode_varint(1 if value else 0)
-    if isinstance(value, int):
-        return encode_varint((field_num << 3) | 0) + encode_varint(value)
-    if isinstance(value, dict):
-        nested = build_proto(value)
-        return encode_varint((field_num << 3) | 2) + encode_varint(len(nested)) + nested
-    if isinstance(value, (bytes, bytearray)):
-        return encode_varint((field_num << 3) | 2) + encode_varint(len(value)) + bytes(value)
-    if isinstance(value, str):
-        raw = value.encode("utf-8")
-        return encode_varint((field_num << 3) | 2) + encode_varint(len(raw)) + raw
+def make_field(fn, v):
+    if isinstance(v, bool):
+        return encode_varint((fn << 3) | 0) + encode_varint(1 if v else 0)
+    if isinstance(v, int):
+        return encode_varint((fn << 3) | 0) + encode_varint(v)
+    if isinstance(v, dict):
+        n = build_proto(v)
+        return encode_varint((fn << 3) | 2) + encode_varint(len(n)) + n
+    if isinstance(v, (bytes, bytearray)):
+        return encode_varint((fn << 3) | 2) + encode_varint(len(v)) + bytes(v)
+    if isinstance(v, str):
+        raw = v.encode("utf-8")
+        return encode_varint((fn << 3) | 2) + encode_varint(len(raw)) + raw
     return b""
 
 
-def build_proto(fields: dict) -> bytes:
+def build_proto(fields):
     return b"".join(make_field(k, v) for k, v in fields.items())
 
 
-def _read_varint(buf: bytes, offset: int):
+def _read_varint(buf, offset):
     result, shift = 0, 0
     while True:
         if offset >= len(buf):
-            raise ValueError("Truncated varint")
+            raise ValueError("Truncated")
         byte = buf[offset]
         offset += 1
         result |= (byte & 0x7F) << shift
@@ -88,14 +87,14 @@ def _read_varint(buf: bytes, offset: int):
             return result, offset
         shift += 7
         if shift > 63:
-            raise ValueError("Varint overflow")
+            raise ValueError("Overflow")
 
 
-def parse_proto_recursive(buf: bytes) -> dict:
-    out, offset = {}, 0
-    while offset < len(buf):
+def parse_proto_recursive(buf):
+    out, off = {}, 0
+    while off < len(buf):
         try:
-            tag, offset = _read_varint(buf, offset)
+            tag, off = _read_varint(buf, off)
         except Exception:
             break
         fn, wt = tag >> 3, tag & 7
@@ -103,14 +102,12 @@ def parse_proto_recursive(buf: bytes) -> dict:
             break
         try:
             if wt == 0:
-                val, offset = _read_varint(buf, offset)
+                val, off = _read_varint(buf, off)
             elif wt == 1:
-                val = buf[offset:offset + 8]
-                offset += 8
+                val = buf[off:off + 8]; off += 8
             elif wt == 2:
-                length, offset = _read_varint(buf, offset)
-                raw = buf[offset:offset + length]
-                offset += length
+                ln, off = _read_varint(buf, off)
+                raw = buf[off:off + ln]; off += ln
                 nested = parse_proto_recursive(raw)
                 if nested:
                     val = nested
@@ -120,8 +117,7 @@ def parse_proto_recursive(buf: bytes) -> dict:
                     except Exception:
                         val = raw
             elif wt == 5:
-                val = buf[offset:offset + 4]
-                offset += 4
+                val = buf[off:off + 4]; off += 4
             else:
                 break
         except Exception:
@@ -144,15 +140,15 @@ def jsonify_proto(obj):
     return obj
 
 
-def aes_encrypt(plain: bytes) -> bytes:
-    return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pad(plain, AES.block_size))
+def aes_encrypt(p):
+    return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pad(p, AES.block_size))
 
 
-def aes_decrypt(cipher: bytes) -> bytes:
-    return unpad(AES.new(AES_KEY, AES.MODE_CBC, AES_IV).decrypt(cipher), AES.block_size)
+def aes_decrypt(c):
+    return unpad(AES.new(AES_KEY, AES.MODE_CBC, AES_IV).decrypt(c), AES.block_size)
 
 
-async def fetch_ver_config(client: httpx.AsyncClient, region: str = "BD") -> dict:
+async def fetch_ver_config(client, region="BD"):
     lang = REGION_LANG.get(region.upper(), "en")
     url = (
         f"{VER_URL}?version={APP_VERSION}&lang={lang}&device=android"
@@ -168,33 +164,24 @@ async def fetch_ver_config(client: httpx.AsyncClient, region: str = "BD") -> dic
     return {"error": f"HTTP {r.status_code}"}
 
 
-async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device_id: str = None) -> dict:
+async def grant_token(client, uid, password, device_id=None):
     if not device_id:
         device_id = f"01-{uuid.uuid4()}"
     body = {
-        "source": 1,
-        "password": password,
-        "uid": int(uid),
-        "response_type": "token",
-        "device_id": device_id,
-        "client_type": 1,
-        "client_secret": HEX_KEY,
-        "client_id": APP_ID,
+        "source": 1, "password": password, "uid": int(uid),
+        "response_type": "token", "device_id": device_id,
+        "client_type": 1, "client_secret": HEX_KEY, "client_id": APP_ID,
     }
     headers = {
         "Host": "ffmconnect.ppmainecoonghj.com",
-        "Content-Type": "application/json",
-        "Connection": "keep-alive",
-        "Accept": "application/json",
-        "User-Agent": GRANT_UA,
+        "Content-Type": "application/json", "Connection": "keep-alive",
+        "Accept": "application/json", "User-Agent": GRANT_UA,
         "Accept-Language": "en-GB,en;q=0.9",
         "Accept-Encoding": "gzip, deflate, br",
     }
     r = await client.post(
-        TOKEN_GRANT_URL,
-        headers=headers,
-        content=json.dumps(body, separators=(",", ":")),
-        timeout=10.0,
+        TOKEN_GRANT_URL, headers=headers,
+        content=json.dumps(body, separators=(",", ":")), timeout=10.0,
     )
     if r.status_code == 403:
         return {"error": "BANNED", "status": 403}
@@ -203,56 +190,81 @@ async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device
     try:
         data = r.json()
     except Exception:
-        return {"error": "non-json response", "body": r.text[:300]}
-
+        return {"error": "non-json", "body": r.text[:300]}
     d = data.get("data") if isinstance(data, dict) else None
-    if isinstance(d, dict) and d.get("access_token") and d.get("open_id"):
-        return {
-            "open_id": d["open_id"],
-            "access_token": d["access_token"],
-            "platform": int(d.get("platform", 4) or 4),
-            "device_id": device_id,
-        }
-    if isinstance(data, dict) and data.get("access_token") and data.get("open_id"):
-        return {
-            "open_id": data["open_id"],
-            "access_token": data["access_token"],
-            "platform": int(data.get("platform", 4) or 4),
-            "device_id": device_id,
-        }
+    for src in (d, data):
+        if isinstance(src, dict) and src.get("access_token") and src.get("open_id"):
+            return {
+                "open_id": src["open_id"],
+                "access_token": src["access_token"],
+                "platform": int(src.get("platform", 4) or 4),
+                "device_id": device_id,
+            }
     return {"error": "invalid response", "body": data}
 
 
-def build_major_fields(access_token, open_id, device_id, region="BD", platform=4, ver_cfg=None, variant=0):
+def build_major_fields(access_token, open_id, device_id, region="BD",
+                       platform=1, ver_cfg=None, app_version=None,
+                       is_ios=True, security_variant="random"):
     now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     lang = REGION_LANG.get(region.upper(), "en")
     plat_str = str(platform)
+    app_ver = str(app_version or APP_VERSION)
 
     ver_cfg = ver_cfg or {}
     vercfg_sign = str(ver_cfg.get("vercfg_sign") or "c8e41b7a93f02d56e1a94c7b8203f5d1")
     hotfix_hash = str(ver_cfg.get("hotfix_hash") or "6b2078db9d22dd98f8e9386a39af8462")
     hotfix_url = str(
         ver_cfg.get("hotfix_url")
-        or "https://dl-bs.ggpolarbear.com/live/ABHotUpdates/|https://core-bs.ggpolarbear.com/live/ABHotUpdates/|"
-        + hotfix_hash
+        or "https://dl-bs.ggpolarbear.com/live/ABHotUpdates/"
+        "|https://core-bs.ggpolarbear.com/live/ABHotUpdates/|" + hotfix_hash
     )
+
+    if is_ios:
+        os_ver = "iOS 26.2.1 / Darwin 25.2.0"
+        model = "iPhone12,1"
+        cpu = "ARM64E | 2650 | 6"
+        gpu = "Apple GPU"
+        gpu_ver = "Metal 3.0"
+        graphics_api = "Metal"
+        channel = "ios"
+        lib_path = "/private/var/containers/Bundle/Application/FreeFire.app/Frameworks"
+        apk_path = "7428b253defc164018c604a1ebbfebdf|/private/var/containers/Bundle/Application/FreeFire.app"
+        lib_arch_int, cpu_arch, cpu_arch_int = 3, "64", 2
+        sw, sh, dpi, mem = 828, 1792, "326", 3702
+        carrier = "Carrier"
+        ctype = "WiFi"
+    else:
+        os_ver = "Android OS 14 / API-34 (UP1A.231005.007/E135FXXSEEZE2)"
+        model = "samsung SM-E135F"
+        cpu = "ARMv7 VFPv3 NEON | 2002 | 8"
+        gpu = "Mali-G52"
+        gpu_ver = "OpenGL ES 3.2 v1.r38p1-01bet0-mbs2v41_0.6d20ec041e51b2f2d25dfc265586ebe8"
+        graphics_api = "OpenGLES2"
+        channel = "android"
+        lib_path = "/data/app/~~yACsV8QOk9OexgajWQP30A==/com.dts.freefireth-Bi_wPVrrhYM2nYncc29q7Q==/lib/arm"
+        apk_path = "7428b253defc164018c604a1ebbfebdf|/data/app/~~yACsV8QOk9OexgajWQP30A==/com.dts.freefireth-Bi_wPVrrhYM2nYncc29q7Q==/base.apk"
+        lib_arch_int, cpu_arch, cpu_arch_int = 2, "32", 1
+        sw, sh, dpi, mem = 1672, 750, "338", 3702
+        carrier = "airtel"
+        ctype = "Cellular"
 
     fields = {
         3: now,
         4: "free fire",
         5: platform,
-        7: APP_VERSION,
-        8: "Android OS 14 / API-34 (UP1A.231005.007/E135FXXSEEZE2)",
-        9: "samsung SM-E135F",
-        10: "airtel",
-        11: "CarrierDataNetwork",
-        12: 1672,
-        13: 750,
-        14: "338",
-        15: "ARMv7 VFPv3 NEON | 2002 | 8",
-        16: 3702,
-        17: "Mali-G52",
-        18: "OpenGL ES 3.2 v1.r38p1-01bet0-mbs2v41_0.6d20ec041e51b2f2d25dfc265586ebe8",
+        7: app_ver,
+        8: os_ver,
+        9: model,
+        10: carrier,
+        11: ctype,
+        12: sw,
+        13: sh,
+        14: dpi,
+        15: cpu,
+        16: mem,
+        17: gpu,
+        18: gpu_ver,
         19: device_id,
         20: "148.222.66.1",
         21: lang,
@@ -262,38 +274,31 @@ def build_major_fields(access_token, open_id, device_id, region="BD", platform=4
         26: region.upper(),
         29: access_token,
         30: 1,
-        41: "airtel",
-        42: "Cellular",
+        41: carrier,
+        42: ctype,
         57: "7428b253defc164018c604a1ebbfebdf",
-        60: 52037,
-        61: 5355,
-        62: 3723,
-        63: 3,
-        64: 5483,
-        65: 52037,
-        66: 5483,
-        67: 52037,
-        73: 2,
-        74: "/data/app/~~yACsV8QOk9OexgajWQP30A==/com.dts.freefireth-Bi_wPVrrhYM2nYncc29q7Q==/lib/arm",
+        60: 52037, 61: 5355, 62: 3723, 63: 3,
+        64: 5483, 65: 52037, 66: 5483, 67: 52037,
+        73: lib_arch_int,
+        74: lib_path,
         76: 1,
-        77: "7428b253defc164018c604a1ebbfebdf|/data/app/~~yACsV8QOk9OexgajWQP30A==/com.dts.freefireth-Bi_wPVrrhYM2nYncc29q7Q==/base.apk",
+        77: apk_path,
         78: 3,
-        79: 1,
-        81: "32",
+        79: cpu_arch_int,
+        81: cpu_arch,
         83: CLIENT_VERSION_CODE,
-        86: "OpenGLES2",
+        86: graphics_api,
         87: 8191,
         88: platform,
         92: random.randint(8000, 18000),
-        93: "android",
+        93: channel,
         94: b"KqsHT3Yeqo3RLRl8efNiL3aL/1SHwlSrtK0DwNAqdkNBQz70TeVy+icaIwuR3UK4b65Uf3IG5xBFEv0uu+jQZI+rOYCmNCsXjJT4QcZaYgoaaUGG",
         95: 111207,
         96: '{"cur_rate":null,"support_etc2":false}',
-        97: 1,
-        98: 1,
+        97: 1, 98: 1,
         99: plat_str,
         100: plat_str,
-        102: bytes.fromhex("43014246555d055663"),
+        102: bytes.fromhex("4503454457550c0766") if is_ios else bytes.fromhex("43014246555d055663"),
         103: 1,
         104: 53792,
         105: 1,
@@ -301,22 +306,19 @@ def build_major_fields(access_token, open_id, device_id, region="BD", platform=4
         107: vercfg_sign,
     }
 
-    if variant == 0:
+    if security_variant == "random":
         fields[25] = {6: 6, 8: random.getrandbits(63)}
-    elif variant == 1:
+    elif security_variant == "zero":
         fields[25] = {6: 6, 8: 0}
-    elif variant == 2:
-        pass
-    elif variant == 3:
+    elif security_variant == "vercfg_hex":
         try:
-            hv = int(vercfg_sign[:16], 16)
+            fields[25] = {6: 6, 8: int(vercfg_sign[:16], 16)}
         except Exception:
-            hv = 0
-        fields[25] = {6: 6, 8: hv}
+            fields[25] = {6: 6, 8: 0}
     return fields
 
 
-def _parse_major_response(raw: bytes, region: str):
+def _parse_major_response(raw, region):
     best, best_score = None, -1
     for off in [0, 64, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]:
         if off >= len(raw):
@@ -353,10 +355,24 @@ def _parse_major_response(raw: bytes, region: str):
     }
 
 
-async def major_login(client, access_token, open_id, device_id, region="BD", platform=4, ver_cfg=None):
+async def major_login(client, access_token, open_id, device_id,
+                      region="BD", platform=1, ver_cfg=None, app_version=None):
     attempts_info = []
-    for variant in range(4):
-        fields = build_major_fields(access_token, open_id, device_id, region, platform, ver_cfg, variant)
+    real_ver = (ver_cfg or {}).get("remote_version") or app_version or APP_VERSION
+
+    variants = [
+        {"platform": 1, "is_ios": True, "sec": "random"},
+        {"platform": 1, "is_ios": True, "sec": "zero"},
+        {"platform": 1, "is_ios": True, "sec": "vercfg_hex"},
+        {"platform": 4, "is_ios": False, "sec": "random"},
+    ]
+
+    for v in variants:
+        fields = build_major_fields(
+            access_token, open_id, device_id, region,
+            platform=v["platform"], ver_cfg=ver_cfg, app_version=real_ver,
+            is_ios=v["is_ios"], security_variant=v["sec"],
+        )
         payload = aes_encrypt(build_proto(fields))
 
         headers = {
@@ -376,12 +392,12 @@ async def major_login(client, access_token, open_id, device_id, region="BD", pla
 
         r = await client.post(MAJOR_LOGIN_URL, headers=headers, content=payload, timeout=12.0)
         attempts_info.append({
-            "variant": variant,
-            "status": r.status_code,
-            "body": r.text[:120] if r.content else "",
-            "body_hex": r.content[:60].hex(),
+            "variant": v, "status": r.status_code,
+            "body_preview": r.content[:60].decode("latin1", errors="replace").replace("\n", "\\n"),
         })
 
+        if r.status_code == 403:
+            return {"error": "BANNED", "status": 403}
         if r.status_code == 200:
             raw = r.content
             low = raw.decode("latin1", errors="ignore").lower()
@@ -393,8 +409,8 @@ async def major_login(client, access_token, open_id, device_id, region="BD", pla
                     "access_token": access_token,
                     "open_id": open_id,
                     "device_id": device_id,
-                    "platform": platform,
-                    "variant": variant,
+                    "platform": v["platform"],
+                    "variant_used": v,
                 })
                 return parsed
 
@@ -496,17 +512,12 @@ async def generate_jwt(uid, password, region="BD"):
         }
 
 
-def decode_capture_input(text: str) -> tuple[bytes | None, str]:
-    """Auto-detect hex / percent-encoded / latin1 text."""
+def decode_capture_input(text):
     if not text:
         return None, "empty input"
-
     t = text.strip()
-
-    # Strip whitespace/newlines
     compact = re.sub(r"\s+", "", t)
 
-    # 1) Looks like pure hex?
     if re.fullmatch(r"[0-9a-fA-F]+", compact) and len(compact) >= 32 and len(compact) % 2 == 0:
         try:
             b = bytes.fromhex(compact)
@@ -514,7 +525,6 @@ def decode_capture_input(text: str) -> tuple[bytes | None, str]:
         except Exception as e:
             return None, f"hex error: {e}"
 
-    # 2) Percent-encoded (urlencoded) string?
     if "%" in t:
         try:
             b = urllib.parse.unquote_to_bytes(t)
@@ -522,13 +532,11 @@ def decode_capture_input(text: str) -> tuple[bytes | None, str]:
         except Exception as e:
             return None, f"url-decode error: {e}"
 
-    # 3) Latin-1 / raw text fallback
     try:
         b = t.encode("latin-1")
         return b, f"latin1 ({len(b)} bytes)"
     except Exception:
         pass
-
     try:
         b = t.encode("utf-8")
         return b, f"utf8 ({len(b)} bytes)"
@@ -536,11 +544,11 @@ def decode_capture_input(text: str) -> tuple[bytes | None, str]:
         return None, f"encode error: {e}"
 
 
-def decrypt_payload_bytes(cipher: bytes):
+def decrypt_payload_bytes(cipher):
     if len(cipher) == 0:
         return None, "empty bytes"
     if len(cipher) % 16 != 0:
-        return None, f"len {len(cipher)} not multiple of 16 (expected 1152 for OB56 MajorLogin)"
+        return None, f"len {len(cipher)} not multiple of 16 (expected 1152)"
     try:
         plain = aes_decrypt(cipher)
     except Exception as e:
@@ -554,7 +562,6 @@ def decrypt_payload_bytes(cipher: bytes):
     }, None
 
 
-# ===================== FLASK APP =====================
 app = Flask(__name__)
 CORS(app)
 
@@ -564,11 +571,12 @@ def index():
     return jsonify({
         "service": "FF OB56 JWT Generator + Decryptor",
         "release": RELEASE_VERSION,
+        "app_version": APP_VERSION,
         "endpoints": {
             "/token": "GET ?uid=...&password=...&region=BD",
             "/oauth": "GET ?uid=...&password=...",
             "/ver": "GET ?region=BD",
-            "/decrypt": "GET (HTML form) or POST data=...",
+            "/decrypt": "GET/POST (HTML form or hex/data)",
             "/ping": "GET",
         },
     })
@@ -593,14 +601,13 @@ def ver_endpoint():
 
 @app.route("/decrypt", methods=["GET", "POST"])
 def decrypt_endpoint():
-    # HTML form for GET without params or for convenience
     if request.method == "GET" and not (request.args.get("hex") or request.args.get("data")):
         html = """<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FF Capture Decrypt</title></head>
 <body style="font-family:sans-serif;padding:16px;background:#111;color:#eee">
 <h2>OB56 MajorLogin Decrypt</h2>
-<p>Capture app theke <b>Hex</b> tab (ba URL Decode) er puro body paste koro:</p>
+<p>Capture app theke <b>Hex</b> tab er puro body paste koro (URL Decode/text na):</p>
 <form method="POST">
 <textarea name="data" rows="10" style="width:100%;padding:8px;font-size:14px;background:#222;color:#eee;border:1px solid #444"></textarea><br><br>
 <button type="submit" style="padding:10px 18px;font-size:16px">Decrypt</button>
@@ -635,7 +642,7 @@ def decrypt_endpoint():
 @app.route("/token", methods=["GET"])
 def token_endpoint():
     uid = request.args.get("uid")
-    pw  = request.args.get("password")
+    pw = request.args.get("password")
     region = (request.args.get("region") or "BD").upper()
     if not uid or not pw:
         return jsonify({"error": "uid and password required"}), 400
@@ -649,7 +656,7 @@ def token_endpoint():
 @app.route("/oauth", methods=["GET"])
 def oauth_endpoint():
     uid = request.args.get("uid")
-    pw  = request.args.get("password")
+    pw = request.args.get("password")
     if not uid or not pw:
         return jsonify({"error": "uid and password required"}), 400
     try:
