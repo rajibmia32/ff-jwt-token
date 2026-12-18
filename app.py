@@ -5,7 +5,6 @@ import os
 import time
 import uuid
 from datetime import datetime
-from typing import Optional
 
 import httpx
 from Crypto.Cipher import AES
@@ -13,20 +12,20 @@ from Crypto.Util.Padding import pad
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
+# ===================== OB56 CONSTANTS =====================
 HEX_KEY = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
-APP_ID  = "100067"
+APP_ID = "100067"
 
-RELEASE_VERSION     = "OB56"
-APP_VERSION         = "1.135.1"
+RELEASE_VERSION = "OB56"
+APP_VERSION = "1.135.1"
 CLIENT_VERSION_CODE = "2019121487"
 
-MSDK_UA  = "GarenaMSDK/4.0.34 (iPhone12,1;ios - 26.2.1;en-BD;BD;app v1.135.1 2019121487)"
+MSDK_UA = "GarenaMSDK/4.0.34 (iPhone12,1;ios - 26.2.1;en-BD;BD;app v1.135.1 2019121487)"
 MAJOR_UA = "Free%20Fire/2019121487 CFNetwork/3860.300.31 Darwin/25.2.0"
-UNITY_UA = "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)"
 
 TOKEN_GRANT_URL = "https://ffmconnect.ppmainecoonghj.com/api/v2/oauth/guest/token:grant"
 MAJOR_LOGIN_URL = "https://loginbp.ppmainecoonghj.com/MajorLogin"
-DEFAULT_CLIENT  = "https://clientbp.ppmainecoonghj.com"
+DEFAULT_CLIENT = "https://clientbp.ppmainecoonghj.com"
 
 REGION_LANG = {
     "IND": "hi", "BR": "pt", "USA": "en", "ID": "id", "TH": "th",
@@ -34,10 +33,10 @@ REGION_LANG = {
     "EUROPE": "fr", "RU": "ru", "NA": "en", "SAC": "es", "TW": "zh",
 }
 
-AES_KEY = bytes([89,103,38,116,99,37,68,69,117,104,54,37,90,99,94,56])
-AES_IV  = bytes([54,111,121,90,68,114,50,50,69,51,121,99,104,106,77,37])
+AES_KEY = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
+AES_IV = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
 
-
+# ===================== PROTOBUF HELPERS =====================
 def encode_varint(n: int) -> bytes:
     if n < 0:
         n &= (1 << 64) - 1
@@ -52,7 +51,6 @@ def encode_varint(n: int) -> bytes:
             break
     return bytes(out)
 
-
 def make_field(field_num: int, value) -> bytes:
     if isinstance(value, bool):
         return encode_varint((field_num << 3) | 0) + encode_varint(1 if value else 0)
@@ -66,10 +64,8 @@ def make_field(field_num: int, value) -> bytes:
         return encode_varint((field_num << 3) | 2) + encode_varint(len(raw)) + raw
     return b""
 
-
 def build_proto(fields: dict) -> bytes:
     return b"".join(make_field(k, v) for k, v in fields.items())
-
 
 def _read_varint(buf: bytes, offset: int):
     result, shift = 0, 0
@@ -85,7 +81,6 @@ def _read_varint(buf: bytes, offset: int):
         if shift > 63:
             raise ValueError("Varint overflow")
 
-
 def parse_proto_recursive(buf: bytes) -> dict:
     out, offset = {}, 0
     while offset < len(buf):
@@ -100,10 +95,12 @@ def parse_proto_recursive(buf: bytes) -> dict:
             if wt == 0:
                 val, offset = _read_varint(buf, offset)
             elif wt == 1:
-                val = buf[offset:offset + 8]; offset += 8
+                val = buf[offset:offset + 8]
+                offset += 8
             elif wt == 2:
                 length, offset = _read_varint(buf, offset)
-                raw = buf[offset:offset + length]; offset += length
+                raw = buf[offset:offset + length]
+                offset += length
                 nested = parse_proto_recursive(raw)
                 if nested:
                     val = nested
@@ -113,7 +110,8 @@ def parse_proto_recursive(buf: bytes) -> dict:
                     except Exception:
                         val = raw
             elif wt == 5:
-                val = buf[offset:offset + 4]; offset += 4
+                val = buf[offset:offset + 4]
+                offset += 4
             else:
                 break
         except Exception:
@@ -121,21 +119,21 @@ def parse_proto_recursive(buf: bytes) -> dict:
         out[fn] = val
     return out
 
-
 def aes_encrypt(plain: bytes) -> bytes:
     return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pad(plain, AES.block_size))
 
-
+# ===================== DEVICE =====================
 def build_device() -> dict:
     return {
         "unique_device_id": f"01-{uuid.uuid4()}",
         "model": "iPhone12,1",
-        "os": "iOS 26.2.1",
+        "os": "iOS 26.2.1 / Darwin 25.2.0",
         "brand": "Apple",
+        "ip": "148.222.66.1",
     }
 
-
-async def grant_token(client, uid, password, device_id=None):
+# ===================== STEP 1: TOKEN GRANT =====================
+async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device_id: str = None) -> dict:
     if not device_id:
         device_id = f"01-{uuid.uuid4()}"
     body = {
@@ -172,27 +170,28 @@ async def grant_token(client, uid, password, device_id=None):
     except Exception:
         return {"error": "non-json response", "body": r.text[:300]}
 
-    if "data" in data and isinstance(data["data"], dict):
-        d = data["data"]
-        if "access_token" in d and "open_id" in d:
-            return {
-                "open_id": d["open_id"],
-                "access_token": d["access_token"],
-                "platform": d.get("platform", 1),
-                "device_id": device_id,
-            }
-    if "access_token" in data and "open_id" in data:
+    # response variants
+    d = data.get("data") if isinstance(data, dict) else None
+    if isinstance(d, dict) and d.get("access_token") and d.get("open_id"):
+        return {
+            "open_id": d["open_id"],
+            "access_token": d["access_token"],
+            "platform": d.get("platform", 4),
+            "device_id": device_id,
+        }
+    if isinstance(data, dict) and data.get("access_token") and data.get("open_id"):
         return {
             "open_id": data["open_id"],
             "access_token": data["access_token"],
-            "platform": data.get("platform", 1),
+            "platform": data.get("platform", 4),
             "device_id": device_id,
         }
     return {"error": "invalid response", "body": data}
 
-
-def build_major_login_fields(access_token, open_id, device_id, lang="en", region="BD"):
+# ===================== STEP 2: MAJOR LOGIN =====================
+def build_full_major_login_fields(access_token: str, open_id: str, device_id: str, region: str = "BD", platform: int = 4) -> dict:
     now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    lang = REGION_LANG.get(region.upper(), "en")
     return {
         3: now,
         4: "free fire",
@@ -200,6 +199,8 @@ def build_major_login_fields(access_token, open_id, device_id, lang="en", region
         7: APP_VERSION,
         8: "iOS 26.2.1 / Darwin 25.2.0",
         9: "Handheld",
+        10: "WiFi",
+        11: "WiFi",
         12: 828,
         13: 1792,
         14: "414",
@@ -214,32 +215,77 @@ def build_major_login_fields(access_token, open_id, device_id, lang="en", region
         23: "1",
         24: "Handheld",
         25: "iPhone12,1",
-        26: region,
+        26: region.upper(),
         29: access_token,
         30: 1,
+        41: "WiFi",
         42: "WiFi",
+        57: "7428b253defc164018c604a1ebbfebdf",
+        60: 52037,
+        61: 5355,
+        62: 3723,
+        63: 3,
+        64: 5483,
+        65: 52037,
+        66: 5483,
+        67: 52037,
         73: 3,
+        74: "/private/var/containers/Bundle/Application/FreeFire.app/Frameworks",
+        76: 1,
+        77: "7428b253defc164018c604a1ebbfebdf|/private/var/containers/Bundle/Application/FreeFire.app",
+        78: 3,
+        79: 2,
         81: "64",
         83: CLIENT_VERSION_CODE,
         86: "Metal",
         87: 8191,
-        88: 1,
+        88: platform,
         93: "ios",
         95: 111207,
+        96: '{"cur_rate":null,"support_etc2":false}',
         97: 1,
-        99: "1",
-        100: "1",
+        99: str(platform),
+        100: str(platform),
         103: 1,
+        105: 1,
     }
 
+def build_minimal_login_req(access_token: str, open_id: str) -> dict:
+    return {
+        1: open_id,
+        2: "4",
+        3: access_token,
+        4: "4",
+    }
 
-async def major_login(client, access_token, open_id, device_id, region="BD"):
-    fields = build_major_login_fields(
-        access_token, open_id, device_id,
-        lang=REGION_LANG.get(region.upper(), "en"),
-        region=region.upper(),
-    )
-    payload = aes_encrypt(build_proto(fields))
+def _parse_major_response(raw: bytes, region: str):
+    best, best_score = None, -1
+    for off in [0, 64, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]:
+        if off >= len(raw):
+            continue
+        cand = parse_proto_recursive(raw[off:])
+        if not cand:
+            continue
+        keys = set(cand.keys())
+        score = len(cand) + (100 if 8 in keys else 0) + (50 if 10 in keys else 0)
+        if score > best_score:
+            best, best_score = cand, score
+        if 8 in keys and 10 in keys:
+            break
+    if not best or 8 not in best:
+        return None
+    return {
+        "account_id": best.get(1),
+        "region": best.get(2) if isinstance(best.get(2), str) else region.upper(),
+        "token": best.get(8),
+        "server_url": best.get(10) or DEFAULT_CLIENT,
+        "server_time": best.get(21) or int(time.time()),
+        "aes_ak": best.get(22) if isinstance(best.get(22), bytes) else AES_KEY,
+        "iv_i": best.get(23) if isinstance(best.get(23), bytes) else AES_IV,
+        "raw_fields": list(best.keys()),
+    }
+
+async def major_login(client: httpx.AsyncClient, access_token: str, open_id: str, device_id: str, region: str = "BD", platform: int = 4) -> dict:
     headers = {
         "Host": "loginbp.ppmainecoonghj.com",
         "content-type": "application/x-www-form-urlencoded",
@@ -254,56 +300,63 @@ async def major_login(client, access_token, open_id, device_id, region="BD"):
         "x-ga-sv": str(int(time.time())),
         "user-agent": MAJOR_UA,
     }
+
+    # Try full payload first
+    payload = aes_encrypt(build_proto(build_full_major_login_fields(access_token, open_id, device_id, region, platform)))
     r = await client.post(MAJOR_LOGIN_URL, headers=headers, content=payload, timeout=12.0)
 
-    if r.status_code == 403:
+    if r.status_code == 200:
+        raw = r.content
+        low = raw.decode("latin1", errors="ignore").lower()
+        if not any(w in low for w in ("protection bypass", "suspended", "account banned", "frozen")):
+            parsed = _parse_major_response(raw, region)
+            if parsed:
+                parsed.update({
+                    "access_token": access_token,
+                    "open_id": open_id,
+                    "device_id": device_id,
+                    "platform": platform,
+                })
+                return parsed
+
+    # Fallback minimal LoginReq
+    payload2 = aes_encrypt(build_proto(build_minimal_login_req(access_token, open_id)))
+    r2 = await client.post(MAJOR_LOGIN_URL, headers=headers, content=payload2, timeout=12.0)
+
+    if r2.status_code == 403:
         return {"error": "BANNED", "status": 403}
-    if r.status_code != 200:
-        return {"error": f"HTTP {r.status_code}", "body": r.content[:200].hex()}
-
-    raw = r.content
-    low = raw.decode("latin1", errors="ignore").lower()
-    for w in ("protection bypass", "suspended", "account banned", "frozen"):
-        if w in low:
-            return {"error": "BANNED", "reason": w}
-
-    best, best_score = None, -1
-    for off in [0, 64, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]:
-        if off >= len(raw):
-            continue
-        cand = parse_proto_recursive(raw[off:])
-        if not cand:
-            continue
-        keys = set(cand.keys())
-        score = len(cand) + (100 if 8 in keys else 0) + (50 if 10 in keys else 0)
-        if score > best_score:
-            best, best_score = cand, score
-        if 8 in keys and 10 in keys:
-            break
-
-    if not best or 8 not in best:
+    if r2.status_code != 200:
         return {
-            "error": "parse failed",
-            "raw_hex_head": raw[:64].hex(),
-            "raw_text_head": raw[:120].decode("latin1", errors="replace"),
+            "error": f"HTTP {r2.status_code}",
+            "body": r2.content[:200].hex(),
+            "full_status": r.status_code,
+            "full_body": r.content[:120].hex(),
         }
 
-    return {
-        "account_id": best.get(1),
-        "region": best.get(2) if isinstance(best.get(2), str) else region.upper(),
-        "token": best.get(8),
-        "server_url": best.get(10) or DEFAULT_CLIENT,
-        "server_time": best.get(21) or int(time.time()),
-        "aes_ak": best.get(22) if isinstance(best.get(22), bytes) else AES_KEY,
-        "iv_i": best.get(23) if isinstance(best.get(23), bytes) else AES_IV,
+    raw2 = r2.content
+    low2 = raw2.decode("latin1", errors="ignore").lower()
+    for w in ("protection bypass", "suspended", "account banned", "frozen"):
+        if w in low2:
+            return {"error": "BANNED", "reason": w}
+
+    parsed = _parse_major_response(raw2, region)
+    if not parsed:
+        return {
+            "error": "parse failed",
+            "raw_hex_head": raw2[:64].hex(),
+            "raw_text_head": raw2[:120].decode("latin1", errors="replace"),
+        }
+
+    parsed.update({
         "access_token": access_token,
         "open_id": open_id,
         "device_id": device_id,
-        "raw_fields": list(best.keys()),
-    }
+        "platform": platform,
+    })
+    return parsed
 
-
-async def get_login_data(client, jwt_token, server_url=DEFAULT_CLIENT, region="BD"):
+# ===================== STEP 3: GET LOGIN DATA =====================
+async def get_login_data(client: httpx.AsyncClient, jwt_token: str, server_url: str = DEFAULT_CLIENT, region: str = "BD") -> dict:
     url = f"{server_url.rstrip('/')}/GetLoginData"
     host = url.replace("https://", "").replace("http://", "").split("/")[0]
     fields = {
@@ -322,7 +375,7 @@ async def get_login_data(client, jwt_token, server_url=DEFAULT_CLIENT, region="B
         "releaseversion": RELEASE_VERSION,
         "x-ga": "v1 1",
         "x-ga-sv": str(int(time.time())),
-        "user-agent": UNITY_UA,
+        "user-agent": MAJOR_UA,
     }
     r = await client.post(url, headers=headers, content=payload, timeout=10.0)
     if r.status_code != 200:
@@ -344,20 +397,22 @@ async def get_login_data(client, jwt_token, server_url=DEFAULT_CLIENT, region="B
             }
     return {"error": "parse failed", "raw_hex_head": raw[:64].hex()}
 
-
-async def generate_jwt(uid, password, region="BD"):
+# ===================== FULL FLOW =====================
+async def generate_jwt(uid: str, password: str, region: str = "BD") -> dict:
     dev = build_device()
     async with httpx.AsyncClient(verify=False, timeout=15.0) as client:
         g = await grant_token(client, uid, password, device_id=dev["unique_device_id"])
         if "error" in g:
             return {"stage": "grant", **g}
 
+        platform = int(g.get("platform", 4) or 4)
         m = await major_login(
             client,
             access_token=g["access_token"],
             open_id=g["open_id"],
             device_id=g["device_id"],
             region=region,
+            platform=platform,
         )
         if "error" in m:
             return {"stage": "major_login", "grant": g, **m}
@@ -393,10 +448,9 @@ async def generate_jwt(uid, password, region="BD"):
             "get_login_data": ld,
         }
 
-
+# ===================== FLASK APP =====================
 app = Flask(__name__)
 CORS(app)
-
 
 @app.route("/", methods=["GET"])
 def index():
@@ -411,11 +465,9 @@ def index():
         },
     })
 
-
 @app.route("/ping", methods=["GET"])
 def ping():
     return jsonify({"pong": True, "release": RELEASE_VERSION, "time": int(time.time())})
-
 
 @app.route("/token", methods=["GET"])
 def token_endpoint():
@@ -429,7 +481,6 @@ def token_endpoint():
         return jsonify(res), 200 if res.get("ok") else 500
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
 
 @app.route("/oauth", methods=["GET"])
 def oauth_endpoint():
@@ -445,7 +496,6 @@ def oauth_endpoint():
         return jsonify(res), 200 if "access_token" in res else 500
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
 
 def handler(request, response):
     return app(request.environ, response.start_response)
