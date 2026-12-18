@@ -1,4 +1,6 @@
 Flask
+Flask-cors
+httpx
 gunicorn
 requests
 aiohttp
