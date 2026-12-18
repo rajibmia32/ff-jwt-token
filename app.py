@@ -1,10 +1,11 @@
-# api/index.py — Free Fire OB56 JWT Generator + Capture Decryptor (Vercel)
+# api/index.py — FF OB56 JWT Generator + Mobile-friendly Decrypt UI
 import asyncio
 import json
 import os
 import random
 import re
 import time
+import urllib.parse
 import uuid
 from datetime import datetime
 
@@ -40,7 +41,6 @@ AES_KEY = bytes([89,103,38,116,99,37,68,69,117,104,54,37,90,99,94,56])
 AES_IV  = bytes([54,111,121,90,68,114,50,50,69,51,121,99,104,106,77,37])
 
 
-# ===================== PROTOBUF =====================
 def encode_varint(n: int) -> bytes:
     if n < 0:
         n &= (1 << 64) - 1
@@ -136,7 +136,7 @@ def jsonify_proto(obj):
     if isinstance(obj, (bytes, bytearray)):
         try:
             s = bytes(obj).decode("utf-8")
-            if all(32 <= ord(c) < 127 or c in "\n\r\t" for c in s):
+            if s and all(32 <= ord(c) < 127 or c in "\n\r\t" for c in s):
                 return {"_type": "bytes_ascii", "hex": bytes(obj).hex(), "text": s}
         except Exception:
             pass
@@ -152,7 +152,6 @@ def aes_decrypt(cipher: bytes) -> bytes:
     return unpad(AES.new(AES_KEY, AES.MODE_CBC, AES_IV).decrypt(cipher), AES.block_size)
 
 
-# ===================== VER CONFIG =====================
 async def fetch_ver_config(client: httpx.AsyncClient, region: str = "BD") -> dict:
     lang = REGION_LANG.get(region.upper(), "en")
     url = (
@@ -169,7 +168,6 @@ async def fetch_ver_config(client: httpx.AsyncClient, region: str = "BD") -> dic
     return {"error": f"HTTP {r.status_code}"}
 
 
-# ===================== GRANT =====================
 async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device_id: str = None) -> dict:
     if not device_id:
         device_id = f"01-{uuid.uuid4()}"
@@ -225,7 +223,6 @@ async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device
     return {"error": "invalid response", "body": data}
 
 
-# ===================== MAJOR LOGIN =====================
 def build_major_fields(access_token, open_id, device_id, region="BD", platform=4, ver_cfg=None, variant=0):
     now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     lang = REGION_LANG.get(region.upper(), "en")
@@ -304,17 +301,13 @@ def build_major_fields(access_token, open_id, device_id, region="BD", platform=4
         107: vercfg_sign,
     }
 
-    # field 25 MajorLoginGameSecurity variants
     if variant == 0:
-        # nested message version=6, hidden_value=random 64-bit
         fields[25] = {6: 6, 8: random.getrandbits(63)}
     elif variant == 1:
         fields[25] = {6: 6, 8: 0}
     elif variant == 2:
-        # omit field 25
         pass
     elif variant == 3:
-        # hidden_value from vercfg_sign hex
         try:
             hv = int(vercfg_sign[:16], 16)
         except Exception:
@@ -382,15 +375,10 @@ async def major_login(client, access_token, open_id, device_id, region="BD", pla
         }
 
         r = await client.post(MAJOR_LOGIN_URL, headers=headers, content=payload, timeout=12.0)
-        body_text = ""
-        try:
-            body_text = r.text[:120]
-        except Exception:
-            pass
         attempts_info.append({
             "variant": variant,
             "status": r.status_code,
-            "body": body_text,
+            "body": r.text[:120] if r.content else "",
             "body_hex": r.content[:60].hex(),
         })
 
@@ -410,13 +398,9 @@ async def major_login(client, access_token, open_id, device_id, region="BD", pla
                 })
                 return parsed
 
-    return {
-        "error": "all variants failed",
-        "attempts": attempts_info,
-    }
+    return {"error": "all variants failed", "attempts": attempts_info}
 
 
-# ===================== GET LOGIN DATA =====================
 async def get_login_data(client, jwt_token, server_url=DEFAULT_CLIENT, region="BD"):
     url = f"{server_url.rstrip('/')}/GetLoginData"
     host = url.replace("https://", "").replace("http://", "").split("/")[0]
@@ -459,7 +443,6 @@ async def get_login_data(client, jwt_token, server_url=DEFAULT_CLIENT, region="B
     return {"error": "parse failed", "raw_hex_head": raw[:64].hex()}
 
 
-# ===================== FULL FLOW =====================
 async def generate_jwt(uid, password, region="BD"):
     device_id = f"01-{uuid.uuid4()}"
     async with httpx.AsyncClient(verify=False, timeout=15.0) as client:
@@ -513,6 +496,64 @@ async def generate_jwt(uid, password, region="BD"):
         }
 
 
+def decode_capture_input(text: str) -> tuple[bytes | None, str]:
+    """Auto-detect hex / percent-encoded / latin1 text."""
+    if not text:
+        return None, "empty input"
+
+    t = text.strip()
+
+    # Strip whitespace/newlines
+    compact = re.sub(r"\s+", "", t)
+
+    # 1) Looks like pure hex?
+    if re.fullmatch(r"[0-9a-fA-F]+", compact) and len(compact) >= 32 and len(compact) % 2 == 0:
+        try:
+            b = bytes.fromhex(compact)
+            return b, f"hex ({len(b)} bytes)"
+        except Exception as e:
+            return None, f"hex error: {e}"
+
+    # 2) Percent-encoded (urlencoded) string?
+    if "%" in t:
+        try:
+            b = urllib.parse.unquote_to_bytes(t)
+            return b, f"url-decoded ({len(b)} bytes)"
+        except Exception as e:
+            return None, f"url-decode error: {e}"
+
+    # 3) Latin-1 / raw text fallback
+    try:
+        b = t.encode("latin-1")
+        return b, f"latin1 ({len(b)} bytes)"
+    except Exception:
+        pass
+
+    try:
+        b = t.encode("utf-8")
+        return b, f"utf8 ({len(b)} bytes)"
+    except Exception as e:
+        return None, f"encode error: {e}"
+
+
+def decrypt_payload_bytes(cipher: bytes):
+    if len(cipher) == 0:
+        return None, "empty bytes"
+    if len(cipher) % 16 != 0:
+        return None, f"len {len(cipher)} not multiple of 16 (expected 1152 for OB56 MajorLogin)"
+    try:
+        plain = aes_decrypt(cipher)
+    except Exception as e:
+        return None, f"aes decrypt failed: {e}"
+    parsed = parse_proto_recursive(plain)
+    return {
+        "plain_len": len(plain),
+        "plain_hex": plain.hex(),
+        "fields": jsonify_proto(parsed),
+        "field_keys": list(parsed.keys()),
+    }, None
+
+
 # ===================== FLASK APP =====================
 app = Flask(__name__)
 CORS(app)
@@ -526,8 +567,8 @@ def index():
         "endpoints": {
             "/token": "GET ?uid=...&password=...&region=BD",
             "/oauth": "GET ?uid=...&password=...",
-            "/ver": "GET ?region=BD (live version config)",
-            "/decrypt": "GET ?hex=... (decrypt captured MajorLogin ciphertext)",
+            "/ver": "GET ?region=BD",
+            "/decrypt": "GET (HTML form) or POST data=...",
             "/ping": "GET",
         },
     })
@@ -545,36 +586,50 @@ def ver_endpoint():
         async with httpx.AsyncClient(verify=False, timeout=10.0) as c:
             return await fetch_ver_config(c, region)
     try:
-        res = asyncio.run(_go())
-        return jsonify(res)
+        return jsonify(asyncio.run(_go()))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
 
-@app.route("/decrypt", methods=["GET"])
+@app.route("/decrypt", methods=["GET", "POST"])
 def decrypt_endpoint():
-    raw_hex = (request.args.get("hex") or "").strip()
-    raw_hex = re.sub(r"[^0-9a-fA-F]", "", raw_hex)
-    if not raw_hex or len(raw_hex) % 2 != 0:
-        return jsonify({"error": "valid hex required"}), 400
-    try:
-        cipher = bytes.fromhex(raw_hex)
-    except Exception as e:
-        return jsonify({"error": f"hex decode: {e}"}), 400
+    # HTML form for GET without params or for convenience
+    if request.method == "GET" and not (request.args.get("hex") or request.args.get("data")):
+        html = """<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FF Capture Decrypt</title></head>
+<body style="font-family:sans-serif;padding:16px;background:#111;color:#eee">
+<h2>OB56 MajorLogin Decrypt</h2>
+<p>Capture app theke <b>Hex</b> tab (ba URL Decode) er puro body paste koro:</p>
+<form method="POST">
+<textarea name="data" rows="10" style="width:100%;padding:8px;font-size:14px;background:#222;color:#eee;border:1px solid #444"></textarea><br><br>
+<button type="submit" style="padding:10px 18px;font-size:16px">Decrypt</button>
+</form>
+</body></html>"""
+        return html
 
-    try:
-        plain = aes_decrypt(cipher)
-    except Exception as e:
-        return jsonify({"error": f"aes decrypt failed: {e}", "cipher_len": len(cipher)}), 400
+    raw_input = ""
+    if request.method == "POST":
+        raw_input = request.form.get("data") or (request.get_json(silent=True) or {}).get("data", "") or ""
+    else:
+        raw_input = request.args.get("hex") or request.args.get("data") or ""
 
-    parsed = parse_proto_recursive(plain)
-    return jsonify({
-        "ok": True,
-        "plain_len": len(plain),
-        "plain_hex": plain.hex(),
-        "fields": jsonify_proto(parsed),
-        "field_keys": list(parsed.keys()),
-    })
+    cipher, how = decode_capture_input(raw_input)
+    if cipher is None:
+        return jsonify({"error": how}), 400
+
+    result, err = decrypt_payload_bytes(cipher)
+    if err:
+        return jsonify({
+            "error": err,
+            "cipher_len": len(cipher),
+            "decoded_as": how,
+            "cipher_head_hex": cipher[:32].hex(),
+        }), 400
+
+    result["decoded_as"] = how
+    result["cipher_len"] = len(cipher)
+    return jsonify(result)
 
 
 @app.route("/token", methods=["GET"])
