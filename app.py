@@ -1,4 +1,4 @@
-# api/index.py — Free Fire OB56 JWT Generator (Vercel Serverless, fixed MajorLogin)
+# api/index.py — Free Fire OB56 JWT Generator (Vercel Serverless)
 import asyncio
 import json
 import os
@@ -37,6 +37,7 @@ REGION_LANG = {
 AES_KEY = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
 AES_IV = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
 
+
 # ===================== PROTOBUF HELPERS =====================
 def encode_varint(n: int) -> bytes:
     if n < 0:
@@ -52,6 +53,7 @@ def encode_varint(n: int) -> bytes:
             break
     return bytes(out)
 
+
 def make_field(field_num: int, value) -> bytes:
     if isinstance(value, bool):
         return encode_varint((field_num << 3) | 0) + encode_varint(1 if value else 0)
@@ -60,13 +62,17 @@ def make_field(field_num: int, value) -> bytes:
     if isinstance(value, dict):
         nested = build_proto(value)
         return encode_varint((field_num << 3) | 2) + encode_varint(len(nested)) + nested
-    if isinstance(value, (str, bytes)):
-        raw = value.encode("utf-8") if isinstance(value, str) else value
+    if isinstance(value, (bytes, bytearray)):
+        return encode_varint((field_num << 3) | 2) + encode_varint(len(value)) + bytes(value)
+    if isinstance(value, str):
+        raw = value.encode("utf-8")
         return encode_varint((field_num << 3) | 2) + encode_varint(len(raw)) + raw
     return b""
 
+
 def build_proto(fields: dict) -> bytes:
     return b"".join(make_field(k, v) for k, v in fields.items())
+
 
 def _read_varint(buf: bytes, offset: int):
     result, shift = 0, 0
@@ -81,6 +87,7 @@ def _read_varint(buf: bytes, offset: int):
         shift += 7
         if shift > 63:
             raise ValueError("Varint overflow")
+
 
 def parse_proto_recursive(buf: bytes) -> dict:
     out, offset = {}, 0
@@ -120,8 +127,10 @@ def parse_proto_recursive(buf: bytes) -> dict:
         out[fn] = val
     return out
 
+
 def aes_encrypt(plain: bytes) -> bytes:
     return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pad(plain, AES.block_size))
+
 
 # ===================== DEVICE =====================
 def build_device() -> dict:
@@ -132,6 +141,7 @@ def build_device() -> dict:
         "brand": "Apple",
         "ip": "148.222.66.1",
     }
+
 
 # ===================== STEP 1: TOKEN GRANT =====================
 async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device_id: str = None) -> dict:
@@ -188,40 +198,77 @@ async def grant_token(client: httpx.AsyncClient, uid: str, password: str, device
         }
     return {"error": "invalid response", "body": data}
 
+
 # ===================== STEP 2: MAJOR LOGIN =====================
 def build_full_major_login_fields(access_token: str, open_id: str, device_id: str, region: str = "BD", platform: int = 4) -> dict:
     now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     lang = REGION_LANG.get(region.upper(), "en")
     plat_str = str(platform)
+    is_ios = (platform == 1)
+
+    if is_ios:
+        os_ver = "iOS 26.2.1 / Darwin 25.2.0"
+        model = "iPhone12,1"
+        cpu_details = "ARM64E | 2650 | 6"
+        gpu_renderer = "Apple GPU"
+        gpu_ver = "Metal 3.0"
+        graphics_api = "Metal"
+        release_channel = "ios"
+        lib_path = "/private/var/containers/Bundle/Application/FreeFire.app/Frameworks"
+        apk_path = "7428b253defc164018c604a1ebbfebdf|/private/var/containers/Bundle/Application/FreeFire.app"
+        lib_arch_int = 3
+        cpu_arch = "64"
+        cpu_arch_int = 2
+        sw, sh, dpi = 828, 1792, "326"
+        mem = 3702
+        proc_details = cpu_details
+        carrier = "Carrier"
+    else:
+        os_ver = "Android OS 14 / API-34 (UP1A.231005.007/E135FXXSEEZE2)"
+        model = "samsung SM-E135F"
+        cpu_details = "ARMv7 VFPv3 NEON | 2002 | 8"
+        gpu_renderer = "Mali-G52"
+        gpu_ver = "OpenGL ES 3.2 v1.r38p1-01bet0-mbs2v41_0.6d20ec041e51b2f2d25dfc265586ebe8"
+        graphics_api = "OpenGLES2"
+        release_channel = "android"
+        lib_path = "/data/app/~~yACsV8QOk9OexgajWQP30A==/com.dts.freefireth-Bi_wPVrrhYM2nYncc29q7Q==/lib/arm"
+        apk_path = "7428b253defc164018c604a1ebbfebdf|/data/app/~~yACsV8QOk9OexgajWQP30A==/com.dts.freefireth-Bi_wPVrrhYM2nYncc29q7Q==/base.apk"
+        lib_arch_int = 2
+        cpu_arch = "32"
+        cpu_arch_int = 1
+        sw, sh, dpi = 1672, 750, "338"
+        mem = 3702
+        proc_details = cpu_details
+        carrier = "airtel"
 
     return {
         3: now,
         4: "free fire",
-        5: 1,
+        5: platform,
         7: APP_VERSION,
-        8: "iOS 26.2.1 / Darwin 25.2.0",
+        8: os_ver,
         9: "Handheld",
-        10: "WiFi",
-        11: "WiFi",
-        12: 828,
-        13: 1792,
-        14: "326",
-        15: "ARM64E | 2650 | 6",
-        16: 3702,
-        17: "Apple GPU",
-        18: "Metal 3.0",
+        10: carrier,
+        11: "Cellular",
+        12: sw,
+        13: sh,
+        14: dpi,
+        15: proc_details,
+        16: mem,
+        17: gpu_renderer,
+        18: gpu_ver,
         19: device_id,
         20: "148.222.66.1",
         21: lang,
         22: open_id,
-        23: plat_str,           # openIdType = "4"
+        23: plat_str,
         24: "Handheld",
-        25: "iPhone12,1",
+        25: model,
         26: region.upper(),
         29: access_token,
         30: 1,
-        41: "WiFi",
-        42: "WiFi",
+        41: carrier,
+        42: "Cellular",
         57: "7428b253defc164018c604a1ebbfebdf",
         60: 52037,
         61: 5355,
@@ -231,26 +278,27 @@ def build_full_major_login_fields(access_token: str, open_id: str, device_id: st
         65: 52037,
         66: 5483,
         67: 52037,
-        73: 3,
-        74: "/private/var/containers/Bundle/Application/FreeFire.app/Frameworks",
+        73: lib_arch_int,
+        74: lib_path,
         76: 1,
-        77: "7428b253defc164018c604a1ebbfebdf|/private/var/containers/Bundle/Application/FreeFire.app",
+        77: apk_path,
         78: 3,
-        79: 2,
-        81: "64",
+        79: cpu_arch_int,
+        81: cpu_arch,
         83: CLIENT_VERSION_CODE,
-        86: "Metal",
+        86: graphics_api,
         87: 8191,
-        88: platform,            # loginOpenIdType = 4
+        88: platform,
         92: random.randint(8000, 18000),
-        93: "ios",
-        94: "KqsHT3Yeqo3RLRl8efNiL3aL/1SHwlSrtK0DwNAqdkNBQz70TeVy+icaIwuR3UK4b65Uf3IG5xBFEv0uu+jQZI+rOYCmNCsXjJT4QcZaYgoaaUGG",
+        93: release_channel,
+        94: b"KqsHT3Yeqo3RLRl8efNiL3aL/1SHwlSrtK0DwNAqdkNBQz70TeVy+icaIwuR3UK4b65Uf3IG5xBFEv0uu+jQZI+rOYCmNCsXjJT4QcZaYgoaaUGG",
         95: 111207,
         96: '{"cur_rate":null,"support_etc2":false}',
         97: 1,
-        99: plat_str,           # originPlatformType = "4"
-        100: plat_str,          # primaryPlatformType = "4"
-        102: "44001242050e0f024c565d1755531556403a5f5354560c2d500d2050500839000434",
+        98: 1,
+        99: plat_str,
+        100: plat_str,
+        102: bytes.fromhex("44001242050e0f024c565d1755531556403a5f5354560c2d500d2050500839000434"),
         103: 1,
         104: 53792,
         105: 1,
@@ -258,10 +306,10 @@ def build_full_major_login_fields(access_token: str, open_id: str, device_id: st
         107: "c8e41b7a93f02d56e1a94c7b8203f5d1",
     }
 
+
 def _parse_major_response(raw: bytes, region: str):
     best, best_score = None, -1
-    offsets = [64, 0, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]
-    for off in offsets:
+    for off in [64, 0, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]:
         if off >= len(raw):
             continue
         cand = parse_proto_recursive(raw[off:])
@@ -295,6 +343,7 @@ def _parse_major_response(raw: bytes, region: str):
         "iv_i": best.get(23) if isinstance(best.get(23), bytes) else AES_IV,
         "raw_fields": list(best.keys()),
     }
+
 
 async def major_login(client: httpx.AsyncClient, access_token: str, open_id: str, device_id: str, region: str = "BD", platform: int = 4) -> dict:
     fields = build_full_major_login_fields(access_token, open_id, device_id, region, platform)
@@ -348,6 +397,7 @@ async def major_login(client: httpx.AsyncClient, access_token: str, open_id: str
         }
     return {"error": "no response"}
 
+
 # ===================== STEP 3: GET LOGIN DATA =====================
 async def get_login_data(client: httpx.AsyncClient, jwt_token: str, server_url: str = DEFAULT_CLIENT, region: str = "BD") -> dict:
     url = f"{server_url.rstrip('/')}/GetLoginData"
@@ -389,6 +439,7 @@ async def get_login_data(client: httpx.AsyncClient, jwt_token: str, server_url: 
                 "raw_fields": list(cand.keys()),
             }
     return {"error": "parse failed", "raw_hex_head": raw[:64].hex()}
+
 
 # ===================== FULL FLOW =====================
 async def generate_jwt(uid: str, password: str, region: str = "BD") -> dict:
@@ -441,9 +492,11 @@ async def generate_jwt(uid: str, password: str, region: str = "BD") -> dict:
             "get_login_data": ld,
         }
 
+
 # ===================== FLASK APP =====================
 app = Flask(__name__)
 CORS(app)
+
 
 @app.route("/", methods=["GET"])
 def index():
@@ -458,9 +511,11 @@ def index():
         },
     })
 
+
 @app.route("/ping", methods=["GET"])
 def ping():
     return jsonify({"pong": True, "release": RELEASE_VERSION, "time": int(time.time())})
+
 
 @app.route("/token", methods=["GET"])
 def token_endpoint():
@@ -474,6 +529,7 @@ def token_endpoint():
         return jsonify(res), 200 if res.get("ok") else 500
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
 
 @app.route("/oauth", methods=["GET"])
 def oauth_endpoint():
@@ -489,6 +545,7 @@ def oauth_endpoint():
         return jsonify(res), 200 if "access_token" in res else 500
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
 
 def handler(request, response):
     return app(request.environ, response.start_response)
