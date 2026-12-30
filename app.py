@@ -1,4 +1,4 @@
-# api/index.py — Free Fire OB56 JWT Generator (uses thunderFF_pb2)
+# api/index.py — Free Fire OB56 JWT Generator (uses thunderFF_pb2 + level/exp)
 import os
 import random
 import time
@@ -109,7 +109,7 @@ _REAL_CLIENT_PROFILE = {
 }
 
 
-# ===================== PROTOBUF (hand-rolled for fields not in pb2) =====================
+# ===================== PROTOBUF =====================
 def encode_varint(n: int) -> bytes:
     if n < 0:
         return b""
@@ -152,6 +152,60 @@ def create_proto(fields: dict) -> bytes:
             buf.extend(encode_varint(len(sub)))
             buf.extend(sub)
     return bytes(buf)
+
+
+def _read_varint_raw(buf: bytes, offset: int):
+    result, shift = 0, 0
+    while True:
+        if offset >= len(buf):
+            raise ValueError("Truncated varint")
+        b = buf[offset]
+        offset += 1
+        result |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return result, offset
+        shift += 7
+        if shift > 63:
+            raise ValueError("Varint overflow")
+
+
+def extract_ld_fields_raw(raw: bytes) -> dict:
+    """GetLoginData raw scan: level (field 6) and exp (field 7)."""
+    out = {}
+    for off in (0, 64, 48, 32, 16, 8, 4):
+        if off >= len(raw):
+            continue
+        buf = raw[off:]
+        o = 0
+        while o < len(buf):
+            try:
+                tag, o = _read_varint_raw(buf, o)
+            except Exception:
+                break
+            fn, wt = tag >> 3, tag & 7
+            if fn == 0:
+                break
+            try:
+                if wt == 0:
+                    val, o = _read_varint_raw(buf, o)
+                    if fn == 6 and "level" not in out:
+                        out["level"] = int(val)
+                    elif fn == 7 and "exp" not in out:
+                        out["exp"] = int(val)
+                elif wt == 1:
+                    o += 8
+                elif wt == 2:
+                    ln, o = _read_varint_raw(buf, o)
+                    o += ln
+                elif wt == 5:
+                    o += 4
+                else:
+                    break
+            except Exception:
+                break
+        if "level" in out and "exp" in out:
+            break
+    return out
 
 
 # ===================== PAYLOAD BUILDERS =====================
@@ -243,10 +297,10 @@ def build_get_login_data_payload(access_token, open_id, platform, region="BD",
         93: "android",
         95: 111107,
         97: 1, 98: 1,
-        99: "0",       # GetLoginData differs: 99 = "0"
+        99: "0",
         100: plat_str,
         102: _FIELD_102_BYTES,
-        103: 1,        # extra field
+        103: 1,
         108: FIELD_22,
     })
 
@@ -309,9 +363,9 @@ def grant_token(client: httpx.Client, uid: str, password: str):
 
 
 def parse_major_login_response(raw: bytes):
-    """Try parsing MajorLoginRes from multiple offsets."""
     best = None
     best_score = -1
+    best_off = 0
     for off in [0, 64, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]:
         if off >= len(raw):
             continue
@@ -348,6 +402,10 @@ def parse_major_login_response(raw: bytes):
 
 
 def parse_get_login_data_response(raw: bytes):
+    out = {}
+    # raw field scan for level (6) + exp (7)
+    out.update(extract_ld_fields_raw(raw))
+
     for off in [0, 64, 48, 32, 16, 8, 4]:
         if off >= len(raw):
             continue
@@ -357,12 +415,13 @@ def parse_get_login_data_response(raw: bytes):
         except Exception:
             continue
         if res.nickname or res.functional_addrs or res.informational_addrs:
-            return {
+            out.update({
                 "nickname": res.nickname,
                 "functional_addrs": res.functional_addrs,
                 "informational_addrs": res.informational_addrs,
-            }
-    return {}
+            })
+            break
+    return out
 
 
 def major_login(client: httpx.Client, access_token: str, open_id: str,
@@ -381,7 +440,6 @@ def major_login(client: httpx.Client, access_token: str, open_id: str,
     if r.status_code != 200:
         return {"error": f"major HTTP {r.status_code}", "body_hex": r.content[:120].hex()}
 
-    # ban check
     low = r.content.decode("latin1", errors="ignore").lower()
     if any(w in low for w in ("protection bypass", "suspended", "account banned", "frozen")):
         return {"error": "BANNED"}
@@ -495,6 +553,8 @@ def token_endpoint():
             "region": m.get("region") or region,
             "account_id": str(m.get("account_id") or ""),
             "nickname": ld.get("nickname") or f"U_{str(uid)[-4:]}",
+            "level": int(ld.get("level") or 1),
+            "exp": int(ld.get("exp") or 0),
             "token": m["token"],
             "server_url": m["server_url"],
             "functional_addrs": ld.get("functional_addrs") or "202.81.106.94:39699",
